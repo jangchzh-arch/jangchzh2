@@ -5,12 +5,16 @@
   const SESSION_USER_KEY = "office_session_user";
   const FEED_STORAGE_KEY = "office_command_feed_v1";
   const ACKED_IDS_KEY = "office_muse_acked_ids_v1";
+  const ROOM_HIDDEN_BEFORE_KEY = "office_agent_room_hidden_ids_v1";
   const CONFIG_STORAGE_KEY = "office_runtime_config_v1";
   const POLL_INTERVAL_MS = 25000;
+  const ROOM_POLL_INTERVAL_MS = 28000;
   const MAX_MESSAGE_LEN = 4000;
 
   let pollTimer = null;
+  let roomPollTimer = null;
   let rateLimited = false;
+  let lastRoomItems = [];
 
   const els = {
     connectionStatus: document.getElementById("connectionStatus"),
@@ -33,6 +37,15 @@
     messageInput: document.getElementById("messageInput"),
     sendBtn: document.getElementById("sendBtn"),
     charCount: document.getElementById("charCount"),
+    tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
+    tabCommand: document.getElementById("tab-command"),
+    tabAgentRoom: document.getElementById("tab-agent-room"),
+    roomPollStatus: document.getElementById("roomPollStatus"),
+    roomClearBtn: document.getElementById("roomClearBtn"),
+    roomMessages: document.getElementById("roomMessages"),
+    roomForm: document.getElementById("roomForm"),
+    roomInput: document.getElementById("roomInput"),
+    roomSendBtn: document.getElementById("roomSendBtn"),
   };
 
   function readRuntimeConfig() {
@@ -106,8 +119,13 @@
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (roomPollTimer !== null) {
+      clearInterval(roomPollTimer);
+      roomPollTimer = null;
+    }
     if (reason) {
       els.pollStatus.textContent = reason;
+      if (els.roomPollStatus) els.roomPollStatus.textContent = reason;
     }
   }
 
@@ -288,11 +306,169 @@
     }
   }
 
+  function getRoomHiddenIds() {
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem(ROOM_HIDDEN_BEFORE_KEY) || "[]");
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function addRoomHiddenIds(ids) {
+    const set = getRoomHiddenIds();
+    ids.forEach((id) => set.add(id));
+    sessionStorage.setItem(ROOM_HIDDEN_BEFORE_KEY, JSON.stringify(Array.from(set).slice(-500)));
+  }
+
+  function formatDateDivider(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleDateString("ko-KR", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      weekday: "long",
+    });
+  }
+
+  function renderAgentRoom(items) {
+    const hidden = getRoomHiddenIds();
+    const visible = items.filter((it) => it && !hidden.has(it.event_id));
+    els.roomMessages.textContent = "";
+
+    if (visible.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "표시할 대화가 없어요. 아래에서 메타 뮤즈에게 말을 걸어 보세요.";
+      els.roomMessages.appendChild(empty);
+      return;
+    }
+
+    let prevDate = "";
+    visible.forEach((item) => {
+      const dateLabel = formatDateDivider(item.timestamp);
+      if (dateLabel && dateLabel !== prevDate) {
+        const div = document.createElement("div");
+        div.className = "date-divider";
+        div.textContent = dateLabel;
+        els.roomMessages.appendChild(div);
+        prevDate = dateLabel;
+      }
+
+      const isMine = item.role === "user";
+      const row = document.createElement("div");
+      row.className = `chat-row ${isMine ? "mine" : "other"}`;
+
+      if (!isMine) {
+        const avatar = document.createElement("div");
+        const isMuse = item.role === "muse";
+        avatar.className = `avatar ${isMuse ? "muse" : "pickle"}`;
+        avatar.textContent = isMuse ? "🔮" : "⚡";
+        row.appendChild(avatar);
+      }
+
+      const col = document.createElement("div");
+      col.className = "bubble-col";
+
+      if (!isMine) {
+        const sender = document.createElement("div");
+        sender.className = "sender-name";
+        sender.textContent = item.sender || (item.role === "muse" ? "메타 뮤즈" : "피클AI");
+        col.appendChild(sender);
+      }
+
+      const line = document.createElement("div");
+      line.className = "bubble-line";
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = item.text || "";
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      if (!item.read) {
+        const unread = document.createElement("span");
+        unread.className = "unread-dot";
+        unread.textContent = "1";
+        meta.appendChild(unread);
+      }
+      const timeEl = document.createElement("span");
+      timeEl.textContent = formatTime(item.timestamp);
+      meta.appendChild(timeEl);
+
+      line.appendChild(bubble);
+      line.appendChild(meta);
+      col.appendChild(line);
+      row.appendChild(col);
+      els.roomMessages.appendChild(row);
+    });
+
+    els.roomMessages.scrollTop = els.roomMessages.scrollHeight;
+  }
+
+  async function pollAgentRoom() {
+    if (rateLimited || !getSessionToken()) return;
+    try {
+      const data = await apiFetch("/api/agent-chat/feed");
+      const items = Array.isArray(data.items) ? data.items : [];
+      lastRoomItems = items;
+      renderAgentRoom(items);
+      els.roomPollStatus.textContent = `28초마다 자동 갱신 · ${new Date().toLocaleTimeString("ko-KR")}`;
+    } catch (err) {
+      if (err.message !== "RATE_LIMITED" && err.message !== "UNAUTHORIZED") {
+        els.roomPollStatus.textContent = `갱신 오류: ${err.message}`;
+      }
+    }
+  }
+
+  async function handleRoomSubmit(event) {
+    event.preventDefault();
+    if (rateLimited) return;
+    const message = els.roomInput.value.trim();
+    if (!message) return;
+    if (message.length > MAX_MESSAGE_LEN) {
+      showAlert(`메시지는 최대 ${MAX_MESSAGE_LEN}자까지 보낼 수 있어요.`);
+      return;
+    }
+
+    showAlert("");
+    els.roomSendBtn.disabled = true;
+    try {
+      await apiFetch("/api/muse-chat/send", {
+        method: "POST",
+        body: { message, source: "agent-room" },
+      });
+      els.roomInput.value = "";
+      await pollAgentRoom();
+    } catch (err) {
+      if (err.message !== "RATE_LIMITED" && err.message !== "UNAUTHORIZED") {
+        showAlert(`전송 실패: ${err.message}`);
+      }
+    } finally {
+      els.roomSendBtn.disabled = false;
+    }
+  }
+
+  function switchTab(tabName) {
+    els.tabBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
+    });
+    els.tabCommand.classList.toggle("hidden", tabName !== "command");
+    els.tabAgentRoom.classList.toggle("hidden", tabName !== "agent-room");
+    if (tabName === "agent-room" && getSessionToken()) {
+      pollAgentRoom();
+    }
+  }
+
   function startPolling() {
     stopPolling();
     rateLimited = false;
     pollReplies();
+    pollAgentRoom();
     pollTimer = setInterval(pollReplies, POLL_INTERVAL_MS);
+    roomPollTimer = setInterval(pollAgentRoom, ROOM_POLL_INTERVAL_MS);
   }
 
   function renderAuthState() {
@@ -466,6 +642,15 @@
     renderFeed();
   });
   els.commandForm.addEventListener("submit", handleSubmit);
+  els.tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  els.roomForm.addEventListener("submit", handleRoomSubmit);
+  els.roomClearBtn.addEventListener("click", () => {
+    // Client-side hide only; never deletes server data.
+    addRoomHiddenIds(lastRoomItems.map((it) => it.event_id).filter(Boolean));
+    renderAgentRoom(lastRoomItems);
+  });
 
   updateTargetMeta();
   renderAuthState();

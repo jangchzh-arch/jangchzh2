@@ -51,6 +51,7 @@
     <main id="dashboardView" class="dashboard hidden">
       <nav class="tab-bar" aria-label="대시보드 탭">
         <button class="tab-btn active" type="button" data-tab="command">💬 지시 피드</button>
+        <button class="tab-btn" type="button" data-tab="agent-room">🤝 에이전트 채팅방</button>
       </nav>
 
       <section class="panel active" id="tab-command">
@@ -87,6 +88,32 @@
             <span>대화 기록은 현재 탭(sessionStorage)에만 임시 저장됩니다</span>
           </div>
         </form>
+      </section>
+
+      <section class="panel hidden" id="tab-agent-room">
+        <div class="room-shell">
+          <div class="room-header">
+            <div>
+              <strong>🤝 에이전트 채팅방</strong>
+              <p class="room-subtitle" id="roomPollStatus">28초마다 자동 갱신</p>
+            </div>
+            <button id="roomClearBtn" class="btn-ghost small" type="button" title="서버 데이터는 삭제되지 않고 화면에서만 숨깁니다">정리</button>
+          </div>
+
+          <div id="roomMessages" class="room-messages" aria-live="polite">
+            <div class="empty-state">불러오는 중...</div>
+          </div>
+
+          <form id="roomForm" class="room-composer">
+            <textarea
+              id="roomInput"
+              rows="1"
+              maxlength="4000"
+              placeholder="메타 뮤즈에게 메시지 보내기..."
+            ></textarea>
+            <button id="roomSendBtn" class="btn-kakao" type="submit">전송</button>
+          </form>
+        </div>
       </section>
     </main>
   </div>
